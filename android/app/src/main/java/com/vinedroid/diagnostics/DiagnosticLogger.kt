@@ -37,11 +37,11 @@ class DiagnosticLogger(
         synchronized(lock) {
             val updated = (_entries.value + entry).takeLast(maxEntries)
             _entries.value = updated
-            if (logFile != null) {
+            logFile?.let { file ->
                 runCatching {
-                    logFile.parentFile?.mkdirs()
+                    file.parentFile?.mkdirs()
                     val ts = formatter.format(Date(now))
-                    logFile.appendText("[$ts] [${level.name}] [$tag] $message\n")
+                    file.appendText("[$ts] [${level.name}] [$tag] $message\n")
                 }
             }
         }
