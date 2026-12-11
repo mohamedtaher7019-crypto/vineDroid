@@ -13,3 +13,7 @@ android/local.properties
 .idea/
 *.iml
 *.apk
+.native-cache/
+.native-build/
+android/app/.cxx/
+android/app/src/main/jniLibs/

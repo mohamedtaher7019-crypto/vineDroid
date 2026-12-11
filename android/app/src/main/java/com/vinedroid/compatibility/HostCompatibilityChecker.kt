@@ -111,9 +111,11 @@ object HostCompatibilityChecker {
             }
         )
 
-        // 4. RAM check (do not bypass insufficient host memory)
+        // 4. RAM & 32-bit virtual address space check (do not bypass host memory limits)
         val ramNeededWithOverheadMb = requestedRamMb + 512L
+        val exceeds32BitAddressSpace = !snapshot.is64BitUserspace && requestedRamMb > 1024
         val ramSeverity = when {
+            exceeds32BitAddressSpace -> CheckSeverity.FAIL
             snapshot.totalRamMb < MIN_TOTAL_RAM_MB -> CheckSeverity.FAIL
             snapshot.availableRamMb < requestedRamMb -> CheckSeverity.FAIL
             snapshot.availableRamMb < ramNeededWithOverheadMb -> CheckSeverity.WARN
@@ -123,12 +125,16 @@ object HostCompatibilityChecker {
         checks += CompatibilityCheckItem(
             title = "Host Memory (RAM)",
             actualValue = "${snapshot.availableRamMb} MB free / ${snapshot.totalRamMb} MB total",
-            requirement = ">= ${ramNeededWithOverheadMb} MB free for ${requestedRamMb} MB guest",
+            requirement = ">= ${ramNeededWithOverheadMb} MB free for ${requestedRamMb} MB guest" +
+                if (!snapshot.is64BitUserspace) " (32-bit userspace max <=1024 MB)" else "",
             severity = ramSeverity,
-            detail = when (ramSeverity) {
-                CheckSeverity.PASS -> "Enough free RAM for guest allocation plus host overhead."
-                CheckSeverity.WARN -> "Tight memory headroom; Android LMK may terminate background processes."
-                CheckSeverity.FAIL -> "Insufficient host RAM for requested ${requestedRamMb} MB guest VM."
+            detail = when {
+                exceeds32BitAddressSpace ->
+                    "32-bit Android userspace limits per-process mmap space (~2-3 GB total); " +
+                        "allocating ${requestedRamMb} MB guest RAM + QEMU TCG cache will fail or trigger LMK."
+                ramSeverity == CheckSeverity.PASS -> "Enough free RAM for guest allocation plus host overhead."
+                ramSeverity == CheckSeverity.WARN -> "Tight memory headroom; Android LMK may terminate background processes."
+                else -> "Insufficient host RAM for requested ${requestedRamMb} MB guest VM."
             }
         )
 

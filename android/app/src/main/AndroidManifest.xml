@@ -12,6 +12,7 @@
         android:name=".VineDroidApp"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:extractNativeLibs="true"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@drawable/ic_vinedroid_launcher"
         android:label="@string/app_name"

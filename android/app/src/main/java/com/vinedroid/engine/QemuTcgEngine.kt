@@ -118,10 +118,14 @@ class QemuTcgEngine(
         updateState(VmRuntimeState.BOOTING)
 
         return@withContext try {
-            val process = ProcessBuilder(args)
+            val pb = ProcessBuilder(args)
                 .directory(File(storage.vmRootDir))
                 .redirectErrorStream(true)
-                .start()
+            pb.environment()["HOME"] = storage.vmRootDir
+            pb.environment()["TMPDIR"] = storage.vmRootDir
+            pb.environment()["XDG_RUNTIME_DIR"] = storage.vmRootDir
+
+            val process = pb.start()
 
             activeProcess = process
             activeVm = vm

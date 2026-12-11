@@ -7,6 +7,9 @@ plugins {
 android {
     namespace = "com.vinedroid"
     compileSdk = 35
+    ndkVersion = "27.2.12479018"
+
+    val targetAbi = providers.gradleProperty("targetAbi").orNull
 
     defaultConfig {
         applicationId = "com.vinedroid"
@@ -18,6 +21,21 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+
+        ndk {
+            if (!targetAbi.isNullOrBlank()) {
+                abiFilters.add(targetAbi)
+            } else {
+                abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a"))
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
         }
     }
 
@@ -54,6 +72,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }

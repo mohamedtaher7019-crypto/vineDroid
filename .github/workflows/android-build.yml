@@ -1,4 +1,4 @@
-name: VineDroid Android CI
+name: VineDroid Android & QEMU CI
 
 on:
   push:
@@ -8,8 +8,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-and-test:
-    name: Build VineDroid Debug APK & Unit Tests
+  unit-tests:
+    name: Gradle Validation & Kotlin Unit Tests
     runs-on: ubuntu-latest
 
     steps:
@@ -22,41 +22,90 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK, NDK, and CMake
         uses: android-actions/setup-android@v3
         with:
           accept-android-sdk-licenses: true
           log-accepted-android-sdk-licenses: false
-          packages: cmdline-tools;latest platform-tools platforms;android-35 build-tools;35.0.0
-
-      - name: Verify Android SDK and accept licenses non-interactively
-        run: |
-          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          echo "Android SDK path: $SDK_DIR"
-          printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' | sdkmanager --licenses >/dev/null
-          sdkmanager --list_installed
+          packages: cmdline-tools;latest platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Grant execute permission for Gradle Wrapper
-        run: chmod +x android/gradlew
+      - name: Grant execute permission for scripts and Gradle Wrapper
+        run: chmod +x android/gradlew scripts/build_qemu_android.sh scripts/verify_apk_engine.sh
 
-      - name: Validate Gradle Wrapper and project configuration
+      - name: Validate Gradle Wrapper
         working-directory: android
-        run: |
-          ./gradlew --version
-          ./gradlew :app:tasks --group="verification" --no-daemon
+        run: ./gradlew --version
 
       - name: Run Kotlin unit tests
         working-directory: android
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
 
-      - name: Build Debug APK
-        working-directory: android
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+  build-qemu-and-apk:
+    name: Build QEMU 8.2.10 + VineDroid APK (${{ matrix.abi }})
+    runs-on: ubuntu-latest
+    needs: unit-tests
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a]
 
-      - name: Package and verify VineDroid-debug.apk
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK, NDK 27, and CMake 3.22
+        uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+          packages: cmdline-tools;latest platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1
+
+      - name: Install native cross-compilation host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake libtool pkg-config \
+            meson ninja-build python3-packaging python3-setuptools \
+            bison flex xz-utils curl file unzip
+          meson --version
+          ninja --version
+
+      - name: Cache upstream source tarballs
+        uses: actions/cache@v4
+        with:
+          path: .native-cache
+          key: qemu-8.2.10-sources-v1
+
+      - name: Cross-compile QEMU 8.2.10 (aarch64-softmmu TCG) for ${{ matrix.abi }}
+        run: |
+          chmod +x scripts/build_qemu_android.sh scripts/verify_apk_engine.sh android/gradlew
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018"
+          ./scripts/build_qemu_android.sh "${{ matrix.abi }}" 2>&1 | tee "qemu-build-${{ matrix.abi }}.log"
+
+      - name: Upload QEMU cross-build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-build-log-${{ matrix.abi }}
+          path: qemu-build-${{ matrix.abi }}.log
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build ABI-specific Debug APK (${{ matrix.abi }})
+        working-directory: android
+        run: ./gradlew -PtargetAbi=${{ matrix.abi }} assembleDebug --no-daemon --stacktrace
+
+      - name: Package and verify real QEMU + JNI inside VineDroid-${{ matrix.abi }}-debug.apk
         run: |
           APK_SOURCE="android/app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK_SOURCE" ]; then
@@ -64,15 +113,15 @@ jobs:
             exit 1
           fi
           mkdir -p dist
-          cp "$APK_SOURCE" dist/VineDroid-debug.apk
-          ls -lh dist/VineDroid-debug.apk
-          unzip -l dist/VineDroid-debug.apk | head -n 40
-          echo "Native libraries inside APK (if any):"
-          unzip -l dist/VineDroid-debug.apk | grep -E "lib/.*\.so$" || echo "No prebuilt JNI .so libraries bundled (ABI-independent DEX APK; QEMU native engine not bundled yet)."
+          OUT_APK="dist/VineDroid-${{ matrix.abi }}-debug.apk"
+          cp "$APK_SOURCE" "$OUT_APK"
+          ls -lh "$OUT_APK"
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018"
+          ./scripts/verify_apk_engine.sh "$OUT_APK" "${{ matrix.abi }}"
 
-      - name: Upload VineDroid-debug.apk artifact
+      - name: Upload VineDroid-${{ matrix.abi }}-debug.apk
         uses: actions/upload-artifact@v4
         with:
-          name: VineDroid-debug.apk
-          path: dist/VineDroid-debug.apk
+          name: VineDroid-${{ matrix.abi }}-debug.apk
+          path: dist/VineDroid-${{ matrix.abi }}-debug.apk
           if-no-files-found: error

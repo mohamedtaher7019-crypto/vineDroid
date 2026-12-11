@@ -11,14 +11,10 @@ import java.util.concurrent.TimeUnit
 class QemuEngineDetector(private val context: Context) {
 
     fun detect(architecture: GuestArchitecture = GuestArchitecture.ARM64_V8A): EngineAvailability {
-        val libName = when (architecture) {
-            GuestArchitecture.ARM64_V8A -> "libqemu-system-aarch64.so"
-            GuestArchitecture.ARMEABI_V7A -> "libqemu-system-arm.so"
-        }
-        val binName = when (architecture) {
-            GuestArchitecture.ARM64_V8A -> "qemu-system-aarch64"
-            GuestArchitecture.ARMEABI_V7A -> "qemu-system-arm"
-        }
+        // QEMU ARM64 guest emulator binary is named libqemu-system-aarch64.so regardless of host ABI
+        // so PackageManager extracts it into nativeLibraryDir with executable SELinux context.
+        val libName = "libqemu-system-aarch64.so"
+        val binName = "qemu-system-aarch64"
 
         val nativeLibDir = context.applicationInfo.nativeLibraryDir
         val engineDir = File(context.filesDir, "engine").absolutePath
@@ -33,33 +29,60 @@ class QemuEngineDetector(private val context: Context) {
             ?: return EngineAvailability.Unavailable(
                 reason = EngineUnavailableReason.QEMU_BINARY_MISSING,
                 searchedPaths = searchedPaths,
-                detail = "Missing $libName / $binName. Cross-compiled QEMU TCG Android native binaries are not yet packaged in jniLibs or files/engine."
+                detail = "Missing $libName / $binName. Build QEMU TCG native binary for this host ABI (${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"})."
             )
+
+        // Verify via native C JNI ELF inspector (and fallback Kotlin ELF check) that this is a real ELF binary > 512 KB.
+        val elf = VineDroidNativeBridge.inspectBinary(existing)
+        if (!elf.isValidElf || elf.fileSizeBytes < MIN_VALID_QEMU_BYTES) {
+            return EngineAvailability.Unavailable(
+                reason = EngineUnavailableReason.INVALID_OR_STUB_BINARY,
+                searchedPaths = searchedPaths,
+                detail = "Rejected ${existing.absolutePath}: invalid ELF or stub file (validElf=${elf.isValidElf}, size=${elf.fileSizeBytes} bytes, reason=${elf.errorReason})."
+            )
+        }
+
+        val hostSupportedAbis = Build.SUPPORTED_ABIS.toList()
+        if (elf.machineAbi != "unknown" && hostSupportedAbis.isNotEmpty() && !hostSupportedAbis.contains(elf.machineAbi)) {
+            return EngineAvailability.Unavailable(
+                reason = EngineUnavailableReason.QEMU_ABI_MISMATCH,
+                searchedPaths = searchedPaths,
+                detail = "ELF ABI '${elf.machineAbi}' (machine=${elf.machineCode}) is incompatible with host ABIs ${hostSupportedAbis.joinToString()}."
+            )
+        }
 
         if (!existing.canExecute()) {
             existing.setExecutable(true)
         }
-        if (!existing.canExecute()) {
+        if (!existing.canExecute() || !elf.isExecutable) {
             return EngineAvailability.Unavailable(
                 reason = EngineUnavailableReason.QEMU_NOT_EXECUTABLE,
                 searchedPaths = searchedPaths,
-                detail = "Found ${existing.absolutePath} but execute permission is denied (Android W^X / SELinux app_data_file restriction requires jniLibs packaging)."
+                detail = "Found ${existing.absolutePath} (${elf.machineAbi}, ${elf.fileSizeBytes} bytes) but execute permission is denied."
             )
         }
 
         val probeResult = runCatching {
-            val process = ProcessBuilder(existing.absolutePath, "--version")
+            val pb = ProcessBuilder(existing.absolutePath, "--version")
                 .redirectErrorStream(true)
-                .start()
-            val finished = process.waitFor(3, TimeUnit.SECONDS)
+            pb.environment()["HOME"] = context.filesDir.absolutePath
+            pb.environment()["TMPDIR"] = context.cacheDir.absolutePath
+
+            val process = pb.start()
+            val finished = process.waitFor(5, TimeUnit.SECONDS)
             val output = process.inputStream.bufferedReader().readText().trim()
             if (!finished) {
                 process.destroyForcibly()
-                return@runCatching Result.failure<String>(IllegalStateException("Timed out probing QEMU binary"))
+                return@runCatching Result.failure<String>(IllegalStateException("Timed out running QEMU --version"))
             }
             if (process.exitValue() != 0) {
                 return@runCatching Result.failure<String>(
                     IllegalStateException("QEMU --version failed (exit ${process.exitValue()}): $output")
+                )
+            }
+            if (!output.contains("QEMU", ignoreCase = true)) {
+                return@runCatching Result.failure<String>(
+                    IllegalStateException("Unexpected --version output (not genuine QEMU): $output")
                 )
             }
             Result.success(output)
@@ -69,7 +92,7 @@ class QemuEngineDetector(private val context: Context) {
             onSuccess = { versionOut ->
                 EngineAvailability.Available(
                     executablePath = existing.absolutePath,
-                    resolvedAbi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown",
+                    resolvedAbi = "${elf.machineAbi} (JNI:${VineDroidNativeBridge.getBuildAbi()})",
                     versionOutput = versionOut.lineSequence().firstOrNull().orEmpty()
                 )
             },
@@ -81,5 +104,9 @@ class QemuEngineDetector(private val context: Context) {
                 )
             }
         )
+    }
+
+    companion object {
+        private const val MIN_VALID_QEMU_BYTES = 512L * 1024L
     }
 }
