@@ -73,6 +73,19 @@ if [[ -n "$READELF" && -x "$READELF" ]]; then
     exit 1
   fi
 
+  TYPE_LINE="$("$READELF" -h "$QEMU_SO" | grep -i "Type:")"
+  if [[ "$TYPE_LINE" != *"DYN"* ]]; then
+    echo "ERROR: Expected Android PIE (ET_DYN) ELF executable for $QEMU_ENTRY, got: $TYPE_LINE" >&2
+    exit 1
+  fi
+
+  INTERP_LINE="$("$READELF" -l "$QEMU_SO" | grep -i "program interpreter" || true)"
+  echo "[verify-apk] Program interpreter: $INTERP_LINE"
+  if [[ "$INTERP_LINE" != *"/system/bin/linker"* ]]; then
+    echo "ERROR: $QEMU_ENTRY is not linked for Android Bionic linker: $INTERP_LINE" >&2
+    exit 1
+  fi
+
   NEEDED="$("$READELF" -d "$QEMU_SO" | grep NEEDED || true)"
   echo "$NEEDED"
   while IFS= read -r line; do

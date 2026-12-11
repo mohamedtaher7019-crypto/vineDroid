@@ -32,13 +32,14 @@ class QemuEngineDetector(private val context: Context) {
                 detail = "Missing $libName / $binName. Build QEMU TCG native binary for this host ABI (${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"})."
             )
 
-        // Verify via native C JNI ELF inspector (and fallback Kotlin ELF check) that this is a real ELF binary > 512 KB.
+        // Verify via native C JNI ELF inspector (and fallback Kotlin ELF check) that this is a real Android PIE ELF binary > 512 KB.
         val elf = VineDroidNativeBridge.inspectBinary(existing)
-        if (!elf.isValidElf || elf.fileSizeBytes < MIN_VALID_QEMU_BYTES) {
+        if (!elf.isValidElf || !elf.isPieOrSharedObject || elf.fileSizeBytes < MIN_VALID_QEMU_BYTES) {
             return EngineAvailability.Unavailable(
                 reason = EngineUnavailableReason.INVALID_OR_STUB_BINARY,
                 searchedPaths = searchedPaths,
-                detail = "Rejected ${existing.absolutePath}: invalid ELF or stub file (validElf=${elf.isValidElf}, size=${elf.fileSizeBytes} bytes, reason=${elf.errorReason})."
+                detail = "Rejected ${existing.absolutePath}: invalid ELF/non-PIE or stub file " +
+                    "(validElf=${elf.isValidElf}, elfType=${elf.elfType}, size=${elf.fileSizeBytes} bytes, reason=${elf.errorReason})."
             )
         }
 

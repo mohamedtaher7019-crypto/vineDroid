@@ -80,6 +80,7 @@ Java_com_vinedroid_engine_VineDroidNativeBridge_nativeInspectQemuBinary(
     }
 
     uint8_t elfClass = hdr[4]; /* 1 = ELF32, 2 = ELF64 */
+    uint16_t elfType = (uint16_t)(hdr[16] | ((uint16_t)hdr[17] << 8)); /* 3 = ET_DYN (PIE) */
     uint16_t machine = (uint16_t)(hdr[18] | ((uint16_t)hdr[19] << 8));
     int canExec = (access(cpath, X_OK) == 0) ? 1 : 0;
 
@@ -92,9 +93,10 @@ Java_com_vinedroid_engine_VineDroidNativeBridge_nativeInspectQemuBinary(
     snprintf(
         result,
         sizeof(result),
-        "OK|abi=%s|elfClass=%u|machine=%u|machineAbi=%s|size=%lld|exec=%s",
+        "OK|abi=%s|elfClass=%u|elfType=%u|machine=%u|machineAbi=%s|size=%lld|exec=%s",
         vinedroid_compiled_abi(),
         (unsigned)elfClass,
+        (unsigned)elfType,
         (unsigned)machine,
         machineName,
         (long long)st.st_size,

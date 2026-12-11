@@ -80,26 +80,78 @@ OUT_JNILIBS="$ROOT_DIR/android/app/src/main/jniLibs/$ABI"
 
 mkdir -p "$CACHE_DIR" "$WORK_DIR" "$PREFIX" "$SRC_DIR" "$OUT_JNILIBS"
 
+verify_archive_file() {
+  local archive="$1"
+  case "$archive" in
+    *.tar.gz|*.tgz)
+      gzip -t "$archive" && tar -tzf "$archive" >/dev/null
+      ;;
+    *.tar.xz|*.txz)
+      xz -t "$archive" && tar -tJf "$archive" >/dev/null
+      ;;
+    *)
+      tar -tf "$archive" >/dev/null
+      ;;
+  esac
+}
+
 fetch_and_verify() {
   local filename="$1"
   local url="$2"
   local expected_sha="$3"
   local dest="$CACHE_DIR/$filename"
 
-  if [[ ! -f "$dest" ]]; then
-    echo "[fetch] Downloading $filename from $url"
-    curl -fsSL --retry 3 --retry-delay 2 "$url" -o "$dest.part"
-    mv "$dest.part" "$dest"
+  if [[ -f "$dest" ]]; then
+    local cached_sha
+    cached_sha="$(sha256sum "$dest" | awk '{print $1}')"
+    if [[ "$cached_sha" != "$expected_sha" ]] || ! verify_archive_file "$dest"; then
+      echo "[cache] Removing invalid or corrupted cached archive $filename (sha=$cached_sha)"
+      rm -f "$dest"
+    fi
   fi
 
+  if [[ ! -f "$dest" ]]; then
+    local tmp_file
+    tmp_file="$(mktemp "$CACHE_DIR/.${filename}.tmp.XXXXXX")"
+    echo "[fetch] Downloading $filename from $url"
+    if ! curl -fsSL --retry 3 --retry-delay 2 "$url" -o "$tmp_file"; then
+      rm -f "$tmp_file"
+      echo "ERROR: Failed to download $filename from $url" >&2
+      exit 1
+    fi
+
+    local actual_sha
+    actual_sha="$(sha256sum "$tmp_file" | awk '{print $1}')"
+    if [[ "$actual_sha" != "$expected_sha" ]]; then
+      rm -f "$tmp_file"
+      echo "ERROR: SHA-256 mismatch for $filename (expected $expected_sha, got $actual_sha)" >&2
+      exit 1
+    fi
+
+    if ! verify_archive_file "$tmp_file"; then
+      rm -f "$tmp_file"
+      echo "ERROR: Archive integrity check failed for $filename" >&2
+      exit 1
+    fi
+
+    mv -f "$tmp_file" "$dest"
+  fi
+
+  echo "[verify] $filename SHA-256 & archive integrity OK"
+}
+
+verify_and_extract() {
+  local filename="$1"
+  local expected_sha="$2"
+  local archive="$CACHE_DIR/$filename"
   local actual_sha
-  actual_sha="$(sha256sum "$dest" | awk '{print $1}')"
+  actual_sha="$(sha256sum "$archive" | awk '{print $1}')"
   if [[ "$actual_sha" != "$expected_sha" ]]; then
-    echo "ERROR: SHA-256 mismatch for $filename (expected $expected_sha, got $actual_sha)" >&2
-    rm -f "$dest"
+    echo "ERROR: Pre-extract SHA-256 mismatch for $filename" >&2
     exit 1
   fi
-  echo "[verify] $filename SHA-256 OK"
+  verify_archive_file "$archive"
+  tar -xf "$archive" -C "$SRC_DIR"
 }
 
 # Verified official upstream releases & SHA-256 digests
@@ -117,7 +169,7 @@ PCRE2_SHA="86b9cb0aa3bcb7994faa88018292bc704cdbb708e785f7c74352ff6ea7d3175b"
 
 ICONV_TAR="libiconv-1.17.tar.gz"
 ICONV_URL="https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.17.tar.gz"
-ICONV_SHA="8f74213b56238c85a50a5f45e53e123b29042b9c56d278b2f9055bc413ebe3d4"
+ICONV_SHA="8f74213b56238c85a50a5329f77e06198771e70dd9a739779f4c02f65d971313"
 
 GLIB_TAR="glib-2.78.6.tar.xz"
 GLIB_URL="https://download.gnome.org/sources/glib/2.78/glib-2.78.6.tar.xz"
@@ -191,7 +243,7 @@ COMMON_LDFLAGS="-L$PREFIX/lib $EXTRA_ABI_LDFLAGS"
 if [[ ! -f "$PREFIX/lib/libz.a" ]]; then
   echo "[build] zlib-1.3.1 ($ABI)"
   rm -rf "$SRC_DIR/zlib-1.3.1"
-  tar -xf "$CACHE_DIR/$ZLIB_TAR" -C "$SRC_DIR"
+  verify_and_extract "$ZLIB_TAR" "$ZLIB_SHA"
   (
     cd "$SRC_DIR/zlib-1.3.1"
     CFLAGS="$COMMON_CFLAGS" CHOST="$TARGET_TRIPLE" ./configure --prefix="$PREFIX" --static
@@ -204,7 +256,7 @@ fi
 if [[ ! -f "$PREFIX/lib/libffi.a" ]]; then
   echo "[build] libffi-3.4.6 ($ABI)"
   rm -rf "$SRC_DIR/libffi-3.4.6"
-  tar -xf "$CACHE_DIR/$FFI_TAR" -C "$SRC_DIR"
+  verify_and_extract "$FFI_TAR" "$FFI_SHA"
   (
     cd "$SRC_DIR/libffi-3.4.6"
     CFLAGS="$COMMON_CFLAGS" LDFLAGS="$COMMON_LDFLAGS" \
@@ -218,7 +270,7 @@ fi
 if [[ ! -f "$PREFIX/lib/libpcre2-8.a" ]]; then
   echo "[build] pcre2-10.44 ($ABI)"
   rm -rf "$SRC_DIR/pcre2-10.44"
-  tar -xf "$CACHE_DIR/$PCRE2_TAR" -C "$SRC_DIR"
+  verify_and_extract "$PCRE2_TAR" "$PCRE2_SHA"
   (
     cd "$SRC_DIR/pcre2-10.44"
     CFLAGS="$COMMON_CFLAGS" LDFLAGS="$COMMON_LDFLAGS" \
@@ -232,7 +284,7 @@ fi
 if [[ ! -f "$PREFIX/lib/libiconv.a" ]]; then
   echo "[build] libiconv-1.17 ($ABI)"
   rm -rf "$SRC_DIR/libiconv-1.17"
-  tar -xf "$CACHE_DIR/$ICONV_TAR" -C "$SRC_DIR"
+  verify_and_extract "$ICONV_TAR" "$ICONV_SHA"
   (
     cd "$SRC_DIR/libiconv-1.17"
     CFLAGS="$COMMON_CFLAGS" LDFLAGS="$COMMON_LDFLAGS" \
@@ -246,7 +298,7 @@ fi
 if [[ ! -f "$PREFIX/lib/libglib-2.0.a" ]]; then
   echo "[build] glib-2.78.6 ($ABI)"
   rm -rf "$SRC_DIR/glib-2.78.6" "$WORK_DIR/glib-build"
-  tar -xf "$CACHE_DIR/$GLIB_TAR" -C "$SRC_DIR"
+  verify_and_extract "$GLIB_TAR" "$GLIB_SHA"
   python3 - "$SRC_DIR/glib-2.78.6" <<'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
@@ -296,7 +348,7 @@ fi
 if [[ ! -f "$PREFIX/lib/libpixman-1.a" ]]; then
   echo "[build] pixman-0.43.4 ($ABI)"
   rm -rf "$SRC_DIR/pixman-0.43.4" "$WORK_DIR/pixman-build"
-  tar -xf "$CACHE_DIR/$PIXMAN_TAR" -C "$SRC_DIR"
+  verify_and_extract "$PIXMAN_TAR" "$PIXMAN_SHA"
   meson setup "$WORK_DIR/pixman-build" "$SRC_DIR/pixman-0.43.4" \
     --cross-file "$CROSS_FILE" \
     --prefix="$PREFIX" \
@@ -314,7 +366,7 @@ fi
 if [[ ! -f "$PREFIX/lib/libslirp.a" ]]; then
   echo "[build] libslirp-v4.8.0 ($ABI)"
   rm -rf "$SRC_DIR/libslirp-v4.8.0" "$WORK_DIR/slirp-build"
-  tar -xf "$CACHE_DIR/$SLIRP_TAR" -C "$SRC_DIR"
+  verify_and_extract "$SLIRP_TAR" "$SLIRP_SHA"
   meson setup "$WORK_DIR/slirp-build" "$SRC_DIR/libslirp-v4.8.0" \
     --cross-file "$CROSS_FILE" \
     --prefix="$PREFIX" \
@@ -327,7 +379,7 @@ fi
 # 8. QEMU 8.2.10 (aarch64-softmmu)
 echo "[build] qemu-8.2.10 ($ABI -> aarch64-softmmu)"
 rm -rf "$SRC_DIR/qemu-8.2.10" "$WORK_DIR/qemu-build"
-tar -xf "$CACHE_DIR/$QEMU_TAR" -C "$SRC_DIR"
+verify_and_extract "$QEMU_TAR" "$QEMU_SHA"
 
 python3 - "$SRC_DIR/qemu-8.2.10" <<'PY'
 import pathlib, sys
@@ -446,6 +498,19 @@ ls -lh "$OUT_JNILIBS/libqemu-system-aarch64.so"
 MACHINE_LINE="$("$READELF" -h "$OUT_JNILIBS/libqemu-system-aarch64.so" | grep -i "Machine:")"
 if [[ "$MACHINE_LINE" != *"$EXPECTED_ELF_MACHINE"* ]]; then
   echo "ERROR: ELF machine mismatch! Expected '$EXPECTED_ELF_MACHINE', got: $MACHINE_LINE" >&2
+  exit 1
+fi
+
+TYPE_LINE="$("$READELF" -h "$OUT_JNILIBS/libqemu-system-aarch64.so" | grep -i "Type:")"
+if [[ "$TYPE_LINE" != *"DYN"* ]]; then
+  echo "ERROR: Expected Android PIE (ET_DYN) ELF binary, got: $TYPE_LINE" >&2
+  exit 1
+fi
+
+INTERP_LINE="$("$READELF" -l "$OUT_JNILIBS/libqemu-system-aarch64.so" | grep -i "program interpreter" || true)"
+echo "[verify] Program interpreter: $INTERP_LINE"
+if [[ "$INTERP_LINE" != *"/system/bin/linker"* ]]; then
+  echo "ERROR: Binary is not linked for Android Bionic linker! Got: $INTERP_LINE" >&2
   exit 1
 fi
 

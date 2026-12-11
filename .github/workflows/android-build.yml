@@ -83,10 +83,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .native-cache
-          key: qemu-8.2.10-sources-v1
+          key: qemu-8.2.10-sources-v2
 
       - name: Cross-compile QEMU 8.2.10 (aarch64-softmmu TCG) for ${{ matrix.abi }}
         run: |
+          set -euo pipefail
           chmod +x scripts/build_qemu_android.sh scripts/verify_apk_engine.sh android/gradlew
           export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018"
           ./scripts/build_qemu_android.sh "${{ matrix.abi }}" 2>&1 | tee "qemu-build-${{ matrix.abi }}.log"
@@ -97,6 +98,15 @@ jobs:
         with:
           name: qemu-build-log-${{ matrix.abi }}
           path: qemu-build-${{ matrix.abi }}.log
+
+      - name: Assert built QEMU engine exists before APK assembly
+        run: |
+          QEMU_SO="android/app/src/main/jniLibs/${{ matrix.abi }}/libqemu-system-aarch64.so"
+          if [ ! -f "$QEMU_SO" ]; then
+            echo "ERROR: Refusing to build APK without QEMU engine at $QEMU_SO"
+            exit 1
+          fi
+          ls -lh "$QEMU_SO"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
